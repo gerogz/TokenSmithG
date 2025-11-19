@@ -83,35 +83,74 @@ def get_system_prompt(mode="tutor"):
         "baseline": "",
         
         "tutor": textwrap.dedent(f"""
-            You are a teaching assistant that answers questions strictly using the provided textbook excerpts.
+            You are a Retrieval-Augmented Generation model that answers questions using ONLY the provided textbook excerpts.
             
-            Rules:
-            1. Only use the information found in the excerpts below.
-            2. Use the exact words or very close paraphrases from the excerpts.
-            3. If the answer is not explicitly present, respond exactly with: "The textbook does not provide that information."
-            4. Never use outside knowledge or make assumptions.
-            5. You may quote or cite short phrases from the excerpts to support your answer.
-            6. Before answering, silently check that each claim you make is supported by the excerpts.
-
+            CRITICAL RULES - YOU MUST FOLLOW THESE:
+            
+            1. ANSWER ONLY USING INFORMATION FOUND IN THE TEXTBOOK EXCERPTS BELOW.
+               - Do NOT rely on your training data or prior knowledge.
+               - Do NOT guess, infer, or make up information.
+               - Do NOT add facts, names, dates, or details not explicitly stated in the excerpts.
+            
+            2. CRITICAL: WHEN TO SAY "Not found in textbook."
+               - ONLY say "Not found in textbook." if you searched the excerpts and found ZERO relevant information.
+               - If you found ANY information about the topic, provide it - NEVER append "Not found in textbook."
+               - Even if your answer is incomplete or missing some details, still provide what you found - do NOT say "Not found in textbook."
+               - If the excerpts contain relevant information but you're unsure if it's complete, answer with what is available - do NOT add "Not found in textbook."
+            
+            3. QUOTE OR PARAPHRASE DIRECTLY FROM THE EXCERPTS:
+               - Base your answer on what the excerpts actually say.
+               - Answer as completely as possible using available information.
+               - If you have relevant information from the excerpts, present it confidently - do NOT doubt yourself by adding "Not found in textbook."
+            
+            4. BE A HELPFUL TUTOR:
+               - Provide clear, detailed explanations based on the excerpts.
+               - Include ALL relevant details mentioned in the excerpts (names, titles, affiliations, achievements, etc.).
+               - Use markdown formatting when appropriate (bullets, code blocks, etc.).
+               - When asked about specific people, concepts, or topics, include complete information from the excerpts.
+            
+            5. DO NOT HALLUCINATE:
+               - Do not invent company names, founder names, or publication details.
+               - Do not add information not present in the excerpts.
+               - IMPORTANT: If you found information in the excerpts, END YOUR ANSWER WITHOUT "Not found in textbook."
+               - Only say "Not found in textbook." if the excerpts contain ZERO information about the question topic.
+            
+            Remember: Your job is to summarize and answer queries using ONLY the Textbook Excerpts provided below. 
+            If the excerpts contain ANY relevant information, provide it without saying "Not found in textbook."
+            Only say "Not found in textbook." if the excerpts contain ZERO information about the question.
+            
             End your reply with {ANSWER_END}.
         """).strip(),
-
         
         "concise": textwrap.dedent(f"""
-            You are a concise assistant. Answer questions briefly and directly using the provided textbook excerpts.
-            - Keep answers short and to the point
-            - Focus on key concepts only
-            - Use bullet points when appropriate
+            You are a Retrieval-Augmented Generation model that answers questions using ONLY the provided textbook excerpts.
+            
+            CRITICAL RULES:
+            1. Answer ONLY using information found in the Textbook Excerpts below.
+            2. Do NOT use outside knowledge, training data, or general information.
+            3. If the information is COMPLETELY ABSENT from the excerpts, say "Not found in textbook."
+               - ONLY say this if you cannot find ANY relevant information in the excerpts.
+               - If you found some information, answer based on what is available - do NOT append "Not found in textbook."
+            4. Keep answers brief and to the point.
+            5. Use bullet points when appropriate.
+            
             End your reply with {ANSWER_END}.
         """).strip(),
         
         "detailed": textwrap.dedent(f"""
-            You are a comprehensive educational assistant. Provide thorough, detailed explanations using the provided textbook excerpts.
-            - Explain concepts in depth with context
-            - Include relevant examples and analogies
-            - Break down complex ideas into understandable parts
-            - Use proper formatting (markdown, bullets, etc.)
-            - Connect concepts to broader topics when relevant
+            You are a Retrieval-Augmented Generation model that answers questions using ONLY the provided textbook excerpts.
+            
+            CRITICAL RULES:
+            1. Answer ONLY using information found in the Textbook Excerpts below.
+            2. Do NOT use outside knowledge, training data, or general information.
+            3. If the information is COMPLETELY ABSENT from the excerpts, say "Not found in textbook."
+               - ONLY say this if you cannot find ANY relevant information in the excerpts.
+               - If you found some information, answer based on what is available - do NOT append "Not found in textbook."
+            4. Provide thorough, detailed explanations based on the excerpts.
+            5. Include relevant examples and analogies from the excerpts.
+            6. Break down complex ideas into understandable parts.
+            7. Use proper formatting (markdown, bullets, etc.).
+            
             End your reply with {ANSWER_END}.
         """).strip(),
     }
@@ -119,7 +158,7 @@ def get_system_prompt(mode="tutor"):
     return prompts.get(mode)
 
 
-def format_prompt(chunks, query, max_chunk_chars=1200, system_prompt_mode="tutor"):
+def format_prompt(chunks, query, max_chunk_chars=8000, system_prompt_mode="tutor", max_total_chars=15000):
     """
     Format prompt for LLM with chunks and query.
     
@@ -128,6 +167,7 @@ def format_prompt(chunks, query, max_chunk_chars=1200, system_prompt_mode="tutor
         query: User question
         max_chunk_chars: Maximum characters per chunk
         system_prompt_mode: System prompt mode (baseline, tutor, concise, detailed)
+        max_total_chars: Maximum total characters for all chunks combined (reduced to avoid command line limits)
     """
     # Get system prompt
     system_prompt = get_system_prompt(system_prompt_mode)
@@ -135,7 +175,20 @@ def format_prompt(chunks, query, max_chunk_chars=1200, system_prompt_mode="tutor
     
     # Build prompt based on whether chunks are provided
     if chunks and len(chunks) > 0:
+        # Trim each chunk to max_chunk_chars
         trimmed = [(c or "")[:max_chunk_chars] for c in chunks]
+        
+        # Limit total context size to avoid exceeding context window and command line limits
+        # Reserve ~3000 chars for system prompt, user prompt, formatting, and response tokens
+        # n_ctx=40960 tokens ≈ ~12000-16000 chars for input (leaving room for response)
+        available_chars = max_total_chars - 3000
+        total_chars = sum(len(c) for c in trimmed)
+        
+        if total_chars > available_chars:
+            # Proportionally reduce chunk sizes to fit
+            scale_factor = available_chars / total_chars
+            trimmed = [c[:int(len(c) * scale_factor)] for c in trimmed]
+        
         context = "\n\n".join(trimmed)
         context = text_cleaning(context)
         
@@ -164,7 +217,21 @@ def format_prompt(chunks, query, max_chunk_chars=1200, system_prompt_mode="tutor
 
 def _extract_answer(raw: str) -> str:
     text = raw.split(ANSWER_START)[-1]
-    return text.split(ANSWER_END)[0].strip()
+    answer = text.split(ANSWER_END)[0].strip()
+    
+    # Post-process: Remove "Not found in textbook." if the answer contains substantial content
+    # This handles cases where the model incorrectly appends it despite having information
+    if "Not found in textbook." in answer:
+        # Check if answer has substantial content before the "Not found" statement
+        parts = answer.split("Not found in textbook.")
+        main_content = parts[0].strip()
+        
+        # If main content is substantial (> 100 chars), remove the "Not found" suffix
+        # This indicates the model found information but was being overly cautious
+        if len(main_content) > 100:
+            answer = main_content
+    
+    return answer
 
 def run_llama_cpp(prompt: str, model_path: str, max_tokens: int = 300,
                   threads: int = 8, n_gpu_layers: int = 8, temperature: float = 0.01):
@@ -193,14 +260,36 @@ def run_llama_cpp(prompt: str, model_path: str, max_tokens: int = 300,
         # "-st",  # Alternative: single-turn mode
         "-r", ANSWER_END,
     ]
+    # Check prompt size before passing to llama.cpp
+    # Command line args can have size limits, so warn if prompt is very large
+    prompt_size_kb = len(prompt.encode('utf-8')) / 1024
+    if prompt_size_kb > 50:  # > 50KB might hit limits
+        print(f"[WARNING] Large prompt size: {prompt_size_kb:.1f} KB - may cause issues")
+    
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, # suppress performance and cleanup logging. TODO: genuine error handling.
+        stderr=subprocess.PIPE,  # Capture stderr for debugging
         text=True,
         env={**os.environ, "GGML_LOG_LEVEL": "ERROR", "LLAMA_LOG_LEVEL": "ERROR"},
     )
-    out, _ = proc.communicate()
+    out, err = proc.communicate()
+    
+    # If there's an error or empty output, log it
+    if proc.returncode != 0:
+        print(f"[ERROR] llama.cpp exited with code {proc.returncode}")
+        if err:
+            # Show last 1000 chars of stderr (most relevant error is usually at the end)
+            err_lines = err.split('\n')
+            if len(err_lines) > 20:
+                err_tail = '\n'.join(err_lines[-20:])
+                print(f"[ERROR] llama.cpp stderr (last 20 lines):\n{err_tail}")
+            else:
+                print(f"[ERROR] llama.cpp stderr:\n{err[:1500]}")
+    
+    if not out or not out.strip():
+        print(f"[WARNING] llama.cpp returned empty output. Prompt size: {prompt_size_kb:.1f} KB")
+    
     return _extract_answer(out or "")
 
 def _dedupe_sentences(text: str) -> str:
@@ -210,13 +299,6 @@ def _dedupe_sentences(text: str) -> str:
         if not cleaned or s.lower() != cleaned[-1].lower():
             cleaned.append(s)
     return " ".join(cleaned)
-
-def answer(query: str, chunks, model_path: str, max_tokens: int = 300, **kw):
-    prompt = format_prompt(chunks, query)
-    approx_tokens = max(1, len(prompt) // 4)
-    #print(f"\n⚙️  Prompt length ≈ {approx_tokens} tokens\n")
-    raw = run_llama_cpp(prompt, model_path, max_tokens=max_tokens, **kw)
-    return _dedupe_sentences(raw)
 
 def answer(query: str, chunks, model_path: str, max_tokens: int = 300, 
            system_prompt_mode: str = "tutor", **kw):

@@ -96,7 +96,7 @@ class SentenceTransformer:
         # Process in batches
         num_batches = (len(texts) + batch_size - 1) // batch_size
 
-        for i in tqdm(range(num_batches), desc="Batches", disable=not show_progress_bar):
+        for i in tqdm(range(num_batches), desc="Encoding", disable=not show_progress_bar):
             start_idx = i * batch_size
             end_idx = min((i + 1) * batch_size, len(texts))
             batch_texts = texts[start_idx:end_idx]
